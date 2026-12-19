@@ -44,11 +44,15 @@ class MainActivity : ComponentActivity() {
                             KeystoreSpike.runDeviceAndKeystoreDiagnostic(this)
                         },
                         runRustCoreChecks = {
-                            val ver = coreVersion()
-                            val crypto = runCryptoSelfTest()
-                            val dbPath = File(filesDir, "fase0_spike.db").absolutePath
-                            val db = testSqlcipherVault(dbPath)
-                            "$ver\n$crypto\n$db"
+                            try {
+                                val ver = coreVersion()
+                                val crypto = runCryptoSelfTest()
+                                val dbPath = File(filesDir, "fase0_spike.db").absolutePath
+                                val db = testSqlcipherVault(dbPath)
+                                "$ver\n$crypto\n$db"
+                            } catch (t: Throwable) {
+                                "ERROR: ${t.javaClass.simpleName}: ${t.message}"
+                            }
                         }
                     )
                 }
