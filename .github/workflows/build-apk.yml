@@ -62,10 +62,11 @@ jobs:
         working-directory: sandiloka-core
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+          ANDROID_NDK_ROOT: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
           RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
         run: |
           cargo install cargo-ndk --locked
-          cargo ndk -t arm64-v8a -p 29 -o ../android-app/app/src/main/jniLibs build --profile release-thin -p sandiloka-ffi
+          cargo ndk -t arm64-v8a --platform 29 -o ../android-app/app/src/main/jniLibs build --profile release-thin -p sandiloka-ffi
 
       - name: Spike 1 — Verify 16 KB ELF page alignment (readelf -l)
         run: |
