@@ -15,9 +15,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.sandiloka.sandbox.SandboxSpikeActivity
 import com.sandiloka.security.KeystoreSpike
-import uniffi.sandiloka_ffi.coreVersion
-import uniffi.sandiloka_ffi.runCryptoSelfTest
-import uniffi.sandiloka_ffi.testSqlcipherVault
+import uniffi.sandiloka_core.coreVersion
+import uniffi.sandiloka_core.runCryptoSelfTest
+import uniffi.sandiloka_core.testSqlcipherVault
 import java.io.File
 
 class MainActivity : ComponentActivity() {
