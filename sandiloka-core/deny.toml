@@ -16,6 +16,7 @@ allow = [
     "GPL-3.0-or-later",
     "Unicode-3.0",
     "Zlib",
+    "OpenSSL",
 ]
 
 [bans]
