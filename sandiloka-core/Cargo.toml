@@ -19,7 +19,7 @@ opt-level = "z"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
-strip = true
+strip = "debuginfo"
 
 [profile.release-thin]
 inherits = "release"
