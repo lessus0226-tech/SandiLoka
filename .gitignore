@@ -1,0 +1,20 @@
+# Rust
+/sandiloka-core/target/
+**/*.rs.bk
+
+# Android & Gradle
+/android-app/.gradle/
+/android-app/build/
+/android-app/*/build/
+/android-app/local.properties
+/android-app/app/src/main/jniLibs/
+/android-app/app/src/main/java/uniffi/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# OS / IDE
+.DS_Store
+.idea/
+*.iml

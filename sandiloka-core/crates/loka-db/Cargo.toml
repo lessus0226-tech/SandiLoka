@@ -1,0 +1,10 @@
+[package]
+name = "loka-db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rusqlite = { version = "0.32", features = ["bundled-sqlcipher", "vtab"] }
+thiserror = "2.0"
+zeroize = "1.8"

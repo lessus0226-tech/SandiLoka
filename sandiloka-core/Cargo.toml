@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/loka-crypto",
+    "crates/loka-db",
+    "crates/loka-parser",
+    "crates/loka-backup",
+    "crates/loka-export",
+    "crates/sandiloka-ffi",
+]
+
+[workspace.package]
+version = "0.1.0-fase0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.release-thin]
+inherits = "release"
+lto = "thin"

@@ -1,0 +1,19 @@
+[package]
+name = "sandiloka-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "sandiloka_core"
+crate-type = ["cdylib", "staticlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[dependencies]
+loka-crypto = { path = "../loka-crypto" }
+loka-db = { path = "../loka-db" }
+loka-parser = { path = "../loka-parser" }
+uniffi = { version = "0.28", features = ["cli"] }
