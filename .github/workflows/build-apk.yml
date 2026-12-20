@@ -1,4 +1,4 @@
-name: Build & Verify SandiLoka (Fase 0)
+name: Build & Verify SandiLoka (Fase 1A)
 
 on:
   push:
@@ -44,7 +44,7 @@ jobs:
           targets: aarch64-linux-android
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
@@ -68,7 +68,7 @@ jobs:
           cargo install cargo-ndk --locked
           cargo ndk -t arm64-v8a --platform 29 -o ../android-app/app/src/main/jniLibs build --profile release-thin -p sandiloka-ffi
 
-      - name: Spike 1 — Verify 16 KB ELF page alignment (readelf -l)
+      - name: Verify 16 KB ELF page alignment (readelf -l)
         run: |
           SO_PATH="android-app/app/src/main/jniLibs/arm64-v8a/libsandiloka_core.so"
           readelf -l "$SO_PATH" | tee readelf-16kb-report.txt
@@ -96,10 +96,10 @@ jobs:
         run: |
           gradle :app:assembleDebug :app:assembleRelease
 
-      - name: Upload APK & Spike 1 Report
+      - name: Upload APK & 16KB Report
         uses: actions/upload-artifact@v4
         with:
-          name: sandiloka-fase0-arm64-apk
+          name: sandiloka-fase1a-arm64-apk
           path: |
             android-app/app/build/outputs/apk/debug/app-debug.apk
             android-app/app/build/outputs/apk/release/app-release-unsigned.apk

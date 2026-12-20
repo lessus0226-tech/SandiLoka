@@ -1,4 +1,4 @@
-use loka_parser::{extract_plain_text_for_fts, toggle_checklist_item_utf8};
+use loka_parser::{extract_plain_text_for_fts, strip_secrets_markdown, toggle_checklist_item_utf8};
 use rand_core::{OsRng, RngCore};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::path::Path;
@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use zeroize::Zeroize;
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 1;
+pub const CURRENT_SCHEMA_VERSION: i32 = 2;
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -46,6 +46,7 @@ pub struct NoteDetail {
     pub scroll_pos: i64,
     pub content_hash: String,
     pub updated_at: i64,
+    pub copied_to_umum_at: Option<i64>,
     pub categories: Vec<CategoryRecord>,
 }
 
@@ -176,6 +177,22 @@ impl VaultDb {
             tx.commit()?;
         }
 
+        if version < 2 {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS vault_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                ALTER TABLE notes ADD COLUMN copied_to_umum_at INTEGER;
+                INSERT OR IGNORE INTO vault_meta (key, value) VALUES ('recycle_retention_days', '30');
+                PRAGMA user_version = 2;
+                ",
+            )?;
+            tx.commit()?;
+        }
+
         Ok(())
     }
 
@@ -250,7 +267,7 @@ impl VaultDb {
         let row = self
             .conn
             .query_row(
-                "SELECT id, title, body_md, scroll_pos, content_hash, updated_at FROM notes WHERE id = ?1 AND deleted_at IS NULL",
+                "SELECT id, title, body_md, scroll_pos, content_hash, updated_at, copied_to_umum_at FROM notes WHERE id = ?1 AND deleted_at IS NULL",
                 params![id],
                 |r| {
                     Ok((
@@ -260,13 +277,14 @@ impl VaultDb {
                         r.get::<_, i64>(3)?,
                         r.get::<_, String>(4)?,
                         r.get::<_, i64>(5)?,
+                        r.get::<_, Option<i64>>(6)?,
                     ))
                 },
             )
             .optional()?;
 
         match row {
-            Some((id, title, body_md, scroll_pos, content_hash, updated_at)) => {
+            Some((id, title, body_md, scroll_pos, content_hash, updated_at, copied_to_umum_at)) => {
                 let categories = self.get_categories_for_note(&id)?;
                 Ok(Some(NoteDetail {
                     id,
@@ -275,6 +293,7 @@ impl VaultDb {
                     scroll_pos,
                     content_hash,
                     updated_at,
+                    copied_to_umum_at,
                     categories,
                 }))
             }
@@ -487,6 +506,79 @@ impl VaultDb {
             out.push(item?);
         }
         Ok(out)
+    }
+
+    pub fn get_meta(&self, key: &str) -> Result<Option<String>, DbError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT value FROM vault_meta WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO vault_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn mark_copied_to_umum(&self, note_id: &str) -> Result<(), DbError> {
+        let now = now_unix_secs();
+        self.conn.execute(
+            "UPDATE notes SET copied_to_umum_at = ?1 WHERE id = ?2",
+            params![now, note_id],
+        )?;
+        Ok(())
+    }
+
+    /// Salin catatan dari ruang ini ke ruang tujuan (mis. Privasi -> Umum: Salin Bersih tanpa note_revisions).
+    pub fn copy_note_to(
+        &self,
+        target: &mut VaultDb,
+        note_id: &str,
+        strip_secrets: bool,
+    ) -> Result<NoteDetail, DbError> {
+        let src = self
+            .get_note(note_id)?
+            .ok_or_else(|| DbError::NoteNotFound(note_id.to_string()))?;
+
+        let body = if strip_secrets {
+            strip_secrets_markdown(&src.body_md)
+        } else {
+            src.body_md.clone()
+        };
+
+        let mut target_cat_ids = Vec::with_capacity(src.categories.len());
+        for cat in &src.categories {
+            let created = target.create_category(&cat.name, cat.color.as_deref())?;
+            target_cat_ids.push(created.cat_id);
+        }
+
+        let copied = target.save_note(None, &src.title, &body, &target_cat_ids)?;
+        Ok(copied)
+    }
+
+    /// Pindah transaksional (mis. Umum -> Privasi): salin ke target, verifikasi hash, lalu hapus dari sumber + wal_checkpoint(TRUNCATE).
+    pub fn move_note_to(
+        &mut self,
+        target: &mut VaultDb,
+        note_id: &str,
+    ) -> Result<NoteDetail, DbError> {
+        let copied = self.copy_note_to(target, note_id, false)?;
+        let verified = target
+            .get_note(&copied.id)?
+            .ok_or_else(|| DbError::NoteNotFound(copied.id.clone()))?;
+        if verified.content_hash != copied.content_hash {
+            return Err(DbError::HashMismatch);
+        }
+        self.delete_note(note_id)?;
+        Ok(verified)
     }
 
     pub fn stats(&self) -> Result<DbStats, DbError> {

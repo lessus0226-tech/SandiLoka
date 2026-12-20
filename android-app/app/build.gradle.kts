@@ -13,8 +13,8 @@ android {
         applicationId = "com.sandiloka"
         minSdk = 29
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.0-fase1a"
+        versionCode = 3
+        versionName = "0.1.0-fase1a2"
 
         ndk {
             // Fase 0–1 memprioritaskan arm64-v8a
