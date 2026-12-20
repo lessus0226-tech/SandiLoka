@@ -29,13 +29,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
-        <!-- Mode Standar (:sandbox_viewer) untuk Spike Test Fase 0 -->
-        <activity
-            android:name=".sandbox.SandboxSpikeActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
-            android:exported="false"
-            android:process=":sandbox_viewer" />
     </application>
 
 </manifest>

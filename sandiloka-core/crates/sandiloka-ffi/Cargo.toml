@@ -16,4 +16,6 @@ path = "src/bin/uniffi-bindgen.rs"
 loka-crypto = { path = "../loka-crypto" }
 loka-db = { path = "../loka-db" }
 loka-parser = { path = "../loka-parser" }
+thiserror = "2.0"
 uniffi = { version = "0.28", features = ["cli"] }
+zeroize = "1.8"

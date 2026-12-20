@@ -1,111 +1,283 @@
-use loka_crypto::{
-    blind_drop_open, blind_drop_seal, derive_backup_subkeys, derive_blind_drop_keypair,
-    derive_recovery_kek, generate_random_key32, unwrap_dek_xchacha20, wrap_dek_xchacha20,
-};
-use loka_db::VaultDb;
-use loka_parser::parse_markdown_has_math;
+use loka_crypto::generate_random_key32;
+use loka_db::{CategoryRecord, DbError, NoteDetail, NoteSummary, VaultDb};
+use loka_parser::{parse_native_blocks, NativeBlockKind};
+use std::sync::Mutex;
+use zeroize::Zeroize;
 
 uniffi::setup_scaffolding!();
 
+static UMUM_VAULT: Mutex<Option<VaultDb>> = Mutex::new(None);
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum VaultError {
+    #[error("Vault belum dibuka")]
+    VaultNotOpen,
+    #[error("Panjang DEK tidak valid (harus 32 byte)")]
+    InvalidDekLength,
+    #[error("Kesalahan database: {msg}")]
+    Database { msg: String },
+    #[error("Catatan tidak ditemukan")]
+    NotFound,
+    #[error("Konflik suntingan terdeteksi, muat ulang catatan")]
+    ConcurrentConflict,
+    #[error("Kesalahan internal lock")]
+    LockPoisoned,
+}
+
+impl From<DbError> for VaultError {
+    fn from(err: DbError) -> Self {
+        match err {
+            DbError::NoteNotFound(_) => VaultError::NotFound,
+            DbError::HashMismatch => VaultError::ConcurrentConflict,
+            other => VaultError::Database {
+                msg: other.to_string(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct CategoryInfo {
+    pub cat_id: String,
+    pub name: String,
+    pub color: Option<String>,
+}
+
+impl From<CategoryRecord> for CategoryInfo {
+    fn from(c: CategoryRecord) -> Self {
+        Self {
+            cat_id: c.cat_id,
+            name: c.name,
+            color: c.color,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct NoteSummaryDto {
+    pub id: String,
+    pub title: String,
+    pub preview: String,
+    pub updated_at: i64,
+    pub categories: Vec<CategoryInfo>,
+}
+
+impl From<NoteSummary> for NoteSummaryDto {
+    fn from(n: NoteSummary) -> Self {
+        Self {
+            id: n.id,
+            title: n.title,
+            preview: n.preview,
+            updated_at: n.updated_at,
+            categories: n.categories.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct NoteDetailDto {
+    pub id: String,
+    pub title: String,
+    pub body_md: String,
+    pub scroll_pos: i64,
+    pub content_hash: String,
+    pub updated_at: i64,
+    pub categories: Vec<CategoryInfo>,
+}
+
+impl From<NoteDetail> for NoteDetailDto {
+    fn from(n: NoteDetail) -> Self {
+        Self {
+            id: n.id,
+            title: n.title,
+            body_md: n.body_md,
+            scroll_pos: n.scroll_pos,
+            content_hash: n.content_hash,
+            updated_at: n.updated_at,
+            categories: n.categories.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Enum)]
+pub enum BlockKind {
+    Heading,
+    Paragraph,
+    CodeBlock,
+    Quote,
+    BulletItem,
+    TaskItem,
+    Divider,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct NativeBlockDto {
+    pub kind: BlockKind,
+    pub level: u8,
+    pub text: String,
+    pub extra: String,
+    pub checked: bool,
+    pub task_index: i32,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct VaultStatsDto {
+    pub note_count: i64,
+    pub schema_version: i32,
+    pub temp_store_mode: i32,
+}
+
 #[uniffi::export]
 pub fn core_version() -> String {
-    format!("sandiloka-core v{} (Fase 0 Walking Skeleton)", env!("CARGO_PKG_VERSION"))
+    format!("sandiloka-core v{}", env!("CARGO_PKG_VERSION"))
 }
 
 #[uniffi::export]
-pub fn run_crypto_self_test() -> String {
-    let seed = [0x42u8; 32];
-    let kek_umum = match derive_recovery_kek(&seed, "umum") {
-        Ok(k) => k,
-        Err(e) => return format!("FAIL derive_recovery_kek(umum): {e}"),
-    };
-    let kek_privasi = match derive_recovery_kek(&seed, "privasi") {
-        Ok(k) => k,
-        Err(e) => return format!("FAIL derive_recovery_kek(privasi): {e}"),
-    };
-    if kek_umum.0 == kek_privasi.0 {
-        return "FAIL domain separation".to_string();
-    }
-
-    let subkeys = match derive_backup_subkeys(&kek_umum.0) {
-        Ok(s) => s,
-        Err(e) => return format!("FAIL derive_backup_subkeys: {e}"),
-    };
-    if subkeys.k_dedup == subkeys.k_snapshot {
-        return "FAIL backup subkey domain separation".to_string();
-    }
-
-    let dek = generate_random_key32();
-    let wrapped = match wrap_dek_xchacha20(&kek_privasi.0, &dek.0, b"v1|privasi|slot3") {
-        Ok(w) => w,
-        Err(e) => return format!("FAIL wrap_dek: {e}"),
-    };
-    let unwrapped = match unwrap_dek_xchacha20(&kek_privasi.0, &wrapped, b"v1|privasi|slot3") {
-        Ok(u) => u,
-        Err(e) => return format!("FAIL unwrap_dek: {e}"),
-    };
-    if unwrapped.0 != dek.0 {
-        return "FAIL DEK mismatch".to_string();
-    }
-
-    let (sk, pk) = match derive_blind_drop_keypair(&kek_privasi.0) {
-        Ok(kp) => kp,
-        Err(e) => return format!("FAIL blind_drop_keypair: {e}"),
-    };
-    let sealed = match blind_drop_seal(&pk, b"uji-blind-drop", b"v1|inbox") {
-        Ok(s) => s,
-        Err(e) => return format!("FAIL blind_drop_seal: {e}"),
-    };
-    let opened = match blind_drop_open(&sk, &sealed, b"v1|inbox") {
-        Ok(o) => o,
-        Err(e) => return format!("FAIL blind_drop_open: {e}"),
-    };
-    if opened != b"uji-blind-drop" {
-        return "FAIL blind_drop payload mismatch".to_string();
-    }
-
-    let math_ok = parse_markdown_has_math("Uji LaTeX: $a^2 + b^2 = c^2$");
-    if !math_ok {
-        return "FAIL pulldown-cmark ENABLE_MATH".to_string();
-    }
-
-    "PASS: HKDF, XChaCha20-Poly1305, X25519 Blind Drop, & ENABLE_MATH OK".to_string()
+pub fn generate_random_dek() -> Vec<u8> {
+    generate_random_key32().0.to_vec()
 }
 
 #[uniffi::export]
-pub fn test_sqlcipher_vault(db_path: String) -> String {
-    let dek = [0xA5u8; 32];
-    let wrong_dek = [0x5Au8; 32];
+pub fn open_umum_vault(db_path: String, mut dek: Vec<u8>) -> Result<(), VaultError> {
+    if dek.len() != 32 {
+        dek.zeroize();
+        return Err(VaultError::InvalidDekLength);
+    }
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&dek);
+    dek.zeroize();
 
-    let _ = std::fs::remove_file(&db_path);
+    let db_res = VaultDb::open(&db_path, &key);
+    key.zeroize();
+    let db = db_res?;
 
-    let (temp_store, user_ver, count) = match VaultDb::open(&db_path, &dek) {
-        Ok(db) => {
-            if let Err(e) = db.insert_note(
-                "01900000-0000-7000-8000-000000000001",
-                "Fase 0 Spike",
-                "# SandiLoka SQLCipher OK",
-                "hash0",
-                1700000000,
-            ) {
-                return format!("FAIL insert_note: {e}");
-            }
-            let ts = db.temp_store_mode().unwrap_or(-1);
-            let uv = db.user_version().unwrap_or(-1);
-            let c = db.note_count().unwrap_or(-1);
+    let mut guard = UMUM_VAULT.lock().map_err(|_| VaultError::LockPoisoned)?;
+    *guard = Some(db);
+    Ok(())
+}
+
+#[uniffi::export]
+pub fn close_umum_vault() {
+    if let Ok(mut guard) = UMUM_VAULT.lock() {
+        if let Some(db) = guard.take() {
             let _ = db.wal_checkpoint_truncate();
-            (ts, uv, c)
         }
-        Err(e) => return format!("FAIL VaultDb::open: {e}"),
-    };
-
-    if VaultDb::open(&db_path, &wrong_dek).is_ok() {
-        return "FAIL: wrong DEK opened SQLCipher database!".to_string();
     }
+}
 
-    let _ = std::fs::remove_file(&db_path);
-    let _ = std::fs::remove_file(format!("{db_path}-wal"));
-    let _ = std::fs::remove_file(format!("{db_path}-shm"));
+#[uniffi::export]
+pub fn list_notes(
+    category_id: Option<String>,
+    query: Option<String>,
+) -> Result<Vec<NoteSummaryDto>, VaultError> {
+    let guard = UMUM_VAULT.lock().map_err(|_| VaultError::LockPoisoned)?;
+    let db = guard.as_ref().ok_or(VaultError::VaultNotOpen)?;
+    let notes = db.list_notes(category_id.as_deref(), query.as_deref())?;
+    Ok(notes.into_iter().map(Into::into).collect())
+}
 
-    format!("PASS: SQLCipher OK (temp_store={temp_store}, user_version={user_ver}, notes={count}, wrong_key=rejected)")
+#[uniffi::export]
+pub fn get_note(id: String) -> Result<NoteDetailDto, VaultError> {
+    let guard = UMUM_VAULT.lock().map_err(|_| VaultError::LockPoisoned)?;
+    let db = guard.as_ref().ok_or(VaultError::VaultNotOpen)?;
+    let note = db.get_note(&id)?.ok_or(VaultError::NotFound)?;
+    Ok(note.into())
+}
+
+#[uniffi::export]
+pub fn save_note(
+    id: Option<String>,
+    title: String,
+    body_md: String,
+    category_ids: Vec<String>,
+) -> Result<NoteDetailDto, VaultError> {
+    let mut guard = UMUM_VAULT.lock().map_err(|_| VaultError::LockPoisoned)?;
+    let db = guard.as_mut().ok_or(VaultError::VaultNotOpen)?;
+    let saved = db.save_note(id.as_deref(), &title, &body_md, &category_ids)?;
+    Ok(saved.into())
+}
+
+#[uniffi::export]
+pub fn delete_note(id: String) -> Result<(), VaultError> {
+    let mut guard = UMUM_VAULT.lock().map_err(|_| VaultError::LockPoisoned)?;
+    let db = guard.as_mut().ok_or(VaultError::VaultNotOpen)?;
+    db.delete_note(&id)?;
+    Ok(())
+}
+
+#[uniffi::export]
+pub fn update_note_scroll(id: String, scroll_pos: i64) -> Result<(), VaultError> {
+    let guard = UMUM_VAULT.lock().map_err(|_| VaultError::LockPoisoned)?;
+    let db = guard.as_ref().ok_or(VaultError::VaultNotOpen)?;
+    db.update_scroll_pos(&id, scroll_pos)?;
+    Ok(())
+}
+
+#[uniffi::export]
+pub fn toggle_checklist_item(
+    note_id: String,
+    item_index: u32,
+    expected_hash: String,
+) -> Result<NoteDetailDto, VaultError> {
+    let mut guard = UMUM_VAULT.lock().map_err(|_| VaultError::LockPoisoned)?;
+    let db = guard.as_mut().ok_or(VaultError::VaultNotOpen)?;
+    let updated = db.toggle_checklist(&note_id, item_index as usize, &expected_hash)?;
+    Ok(updated.into())
+}
+
+#[uniffi::export]
+pub fn parse_markdown_blocks(body_md: String) -> Vec<NativeBlockDto> {
+    parse_native_blocks(&body_md)
+        .into_iter()
+        .map(|b| NativeBlockDto {
+            kind: match b.kind {
+                NativeBlockKind::Heading => BlockKind::Heading,
+                NativeBlockKind::Paragraph => BlockKind::Paragraph,
+                NativeBlockKind::CodeBlock => BlockKind::CodeBlock,
+                NativeBlockKind::Quote => BlockKind::Quote,
+                NativeBlockKind::BulletItem => BlockKind::BulletItem,
+                NativeBlockKind::TaskItem => BlockKind::TaskItem,
+                NativeBlockKind::Divider => BlockKind::Divider,
+            },
+            level: b.level,
+            text: b.text,
+            extra: b.extra,
+            checked: b.checked,
+            task_index: b.task_index,
+        })
+        .collect()
+}
+
+#[uniffi::export]
+pub fn list_categories() -> Result<Vec<CategoryInfo>, VaultError> {
+    let guard = UMUM_VAULT.lock().map_err(|_| VaultError::LockPoisoned)?;
+    let db = guard.as_ref().ok_or(VaultError::VaultNotOpen)?;
+    Ok(db.list_categories()?.into_iter().map(Into::into).collect())
+}
+
+#[uniffi::export]
+pub fn create_category(name: String, color: Option<String>) -> Result<CategoryInfo, VaultError> {
+    let guard = UMUM_VAULT.lock().map_err(|_| VaultError::LockPoisoned)?;
+    let db = guard.as_ref().ok_or(VaultError::VaultNotOpen)?;
+    Ok(db.create_category(&name, color.as_deref())?.into())
+}
+
+#[uniffi::export]
+pub fn delete_category(cat_id: String) -> Result<(), VaultError> {
+    let guard = UMUM_VAULT.lock().map_err(|_| VaultError::LockPoisoned)?;
+    let db = guard.as_ref().ok_or(VaultError::VaultNotOpen)?;
+    db.delete_category(&cat_id)?;
+    Ok(())
+}
+
+#[uniffi::export]
+pub fn vault_stats() -> Result<VaultStatsDto, VaultError> {
+    let guard = UMUM_VAULT.lock().map_err(|_| VaultError::LockPoisoned)?;
+    let db = guard.as_ref().ok_or(VaultError::VaultNotOpen)?;
+    let stats = db.stats()?;
+    Ok(VaultStatsDto {
+        note_count: stats.note_count,
+        schema_version: stats.schema_version,
+        temp_store_mode: stats.temp_store_mode,
+    })
 }
